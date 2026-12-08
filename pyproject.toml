@@ -1,6 +1,6 @@
 [project]
 name = "phoneshell"
-version = "0.1.0"
+version = "0.2.0"
 description = "悬浮手机壳风格的安卓投屏（scrcpy + PySide6 Essentials）"
 requires-python = ">=3.10"
 dependencies = [

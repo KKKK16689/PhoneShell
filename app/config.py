@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_NAME = "PhoneShell"
 APP_DISPLAY_NAME = "PhoneShell"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 IS_WINDOWS = os.name == "nt"
 

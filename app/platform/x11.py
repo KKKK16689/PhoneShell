@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 
@@ -26,7 +27,7 @@ def available() -> bool:
 def find_window(title_prefix: str, pid: int | None = None) -> int | None:
     if not available():
         return None
-    expression = f"^{title_prefix}"
+    expression = f"^{re.escape(title_prefix)}"
     command = ["xdotool", "search"]
     if pid:
         command += ["--pid", str(pid)]
@@ -61,6 +62,10 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     if not {"X", "Y", "WIDTH", "HEIGHT"} <= set(values):
         return None
     return values["X"], values["Y"], values["WIDTH"], values["HEIGHT"]
+
+
+def monitor_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    return None
 
 
 def move_window(hwnd: int, x: int, y: int, width: int, height: int) -> None:

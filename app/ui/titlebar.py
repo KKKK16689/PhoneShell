@@ -76,6 +76,7 @@ class TitleBar(QWidget):
     recordToggled = Signal(bool)
     rotateRequested = Signal()
     scaleSelected = Signal(float)
+    qualitySelected = Signal(int, str)
     colorSelected = Signal(str)
     fullscreenRequested = Signal()
     closeRequested = Signal()
@@ -91,6 +92,8 @@ class TitleBar(QWidget):
         self._device_name = "iQOO Neo 10 Pro+"
         self._status = "正在准备"
         self._scale = 0.36
+        self._max_size = 1920
+        self._bit_rate = "12M"
 
         self.pin_button = IconButton("pin", "始终置顶", checkable=True, parent=self)
         self.shot_button = IconButton("camera", "截图", parent=self)
@@ -135,6 +138,10 @@ class TitleBar(QWidget):
         self._scale = scale
         self.update()
 
+    def set_quality(self, max_size: int, bit_rate: str) -> None:
+        self._max_size = max_size
+        self._bit_rate = bit_rate
+
     def _layout_buttons(self) -> None:
         x = self.width() - 8
         for button in reversed(self._buttons):
@@ -160,6 +167,23 @@ class TitleBar(QWidget):
             action.setCheckable(True)
             action.setChecked(abs(self._scale - value) < 0.001)
             action.triggered.connect(lambda _checked=False, v=value: self.scaleSelected.emit(v))
+
+        menu.addSeparator()
+        quality_menu = _dark_menu(menu)
+        quality_menu.setTitle("有线画质")
+        for label, max_size, bit_rate in [
+            ("超清 (1920 · 16M)", 1920, "16M"),
+            ("高清 (1920 · 12M)", 1920, "12M"),
+            ("均衡 (1440 · 8M)", 1440, "8M"),
+            ("流畅 (1080 · 6M)", 1080, "6M"),
+        ]:
+            action = quality_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self._max_size == max_size and self._bit_rate == bit_rate)
+            action.triggered.connect(
+                lambda _checked=False, s=max_size, b=bit_rate: self.qualitySelected.emit(s, b)
+            )
+        menu.addMenu(quality_menu)
         menu.exec(self.scale_button.mapToGlobal(QPoint(0, self.scale_button.height() + 4)))
 
     def _show_color_menu(self) -> None:

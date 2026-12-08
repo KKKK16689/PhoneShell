@@ -65,4 +65,17 @@ def test_stream_profile_limits_wireless() -> None:
 
 
 def test_stream_profile_keeps_usb_quality() -> None:
-    assert stream_profile("V2463A", 1600, 60, "12M", True) == (1280, 60, "12M", True)
+    assert stream_profile("V2463A", 1920, 60, "16M", True) == (1920, 60, "16M", True)
+    assert stream_profile("V2463A", 1600, 60, "12M", True) == (1600, 60, "12M", True)
+
+
+def test_runner_last_error_prefers_error_line() -> None:
+    runner = ScrcpyRunner(
+        ScrcpyOptions(serial="S", window_title="PhoneShell-S", width=400, height=800)
+    )
+    runner._stderr_lines.extend([
+        "INFO: scrcpy 5.0.1",
+        "ERROR: Could not find any ADB device",
+        "Server disconnected",
+    ])
+    assert runner.last_error() == "ERROR: Could not find any ADB device"

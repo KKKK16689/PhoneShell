@@ -13,13 +13,14 @@ from app.core.scrcpy_runner import recording_command, scrcpy_environment
 
 
 class Recorder:
-    def __init__(self, serial: str, max_size: int = 1600, max_fps: int = 60, bit_rate: str = "12M") -> None:
+    def __init__(self, serial: str, max_size: int = 1920, max_fps: int = 60, bit_rate: str = "12M") -> None:
         self.serial = serial
         self.max_size = max_size
         self.max_fps = max_fps
         self.bit_rate = bit_rate
         self.process: subprocess.Popen[bytes] | None = None
         self.target: Path | None = None
+        self.last_error: str = ""
 
     def recording(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -27,6 +28,7 @@ class Recorder:
     def start(self) -> Path | None:
         if self.recording():
             return self.target
+        self.last_error = ""
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         safe_serial = "".join(ch for ch in self.serial if ch.isalnum() or ch in "-_") or "device"
         self.target = output_dir() / f"{safe_serial}_{stamp}.mp4"
@@ -43,16 +45,30 @@ class Recorder:
                     bit_rate=self.bit_rate,
                 ),
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
                 env=scrcpy_environment(),
                 creationflags=flags,
             )
-        except OSError:
+        except OSError as exc:
+            self.last_error = str(exc)
             self.process = None
             return None
         time.sleep(1.0)
         if self.process.poll() is not None:
+            if self.process.stderr is not None:
+                try:
+                    raw = self.process.stderr.read().decode("utf-8", errors="replace")
+                    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+                    if lines:
+                        self.last_error = lines[-1]
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        self.process.stderr.close()
+                    except Exception:
+                        pass
             self.process = None
             return None
         return self.target

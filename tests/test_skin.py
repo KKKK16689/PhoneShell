@@ -31,3 +31,15 @@ def test_punch_is_centered_and_near_top() -> None:
     assert geo.punch_center.x() == geo.screen.center().x()
     assert geo.screen.top() < geo.punch_center.y() < geo.screen.center().y()
     assert geo.punch_radius > 0
+
+
+def test_hardware_side_and_nav_buttons_never_overlap_screen() -> None:
+    skin = load_skin()
+    for rot in (0, 1, 2, 3):
+        geo = build_geometry(skin, 0.36, rotation=rot)
+        assert set(geo.side_buttons.keys()) == {"volume_up", "volume_down", "power"}
+        assert set(geo.nav_buttons.keys()) == {"back", "home", "recents"}
+        for rect in geo.side_buttons.values():
+            assert not rect.intersects(geo.screen.toRectF())
+        for rect in geo.nav_buttons.values():
+            assert not rect.intersects(geo.screen.toRectF())

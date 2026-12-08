@@ -24,6 +24,7 @@ from app.core import bluetooth
 from app.core.adb import Adb, AdbError, Device
 from app.core.bluetooth import normalize_name, parse_mdns_endpoints, select_endpoint, split_endpoint
 from app.core.settings import Settings
+from app.core.workers import run_in_background
 from app.mock.fake_device import mock_device
 from app.ui.dialogs import WirelessDialog, show_error, show_info
 from app.ui.phone_window import PhoneWindow
@@ -37,12 +38,20 @@ class _BluetoothSignals(QObject):
 def _bluetooth_connect_worker(
     adb: Adb,
     endpoints: list[str],
+    phone_name: str,
     signals: _BluetoothSignals,
 ) -> None:
-    """后台线程：尝试历史地址和 mDNS 发现的无线调试端口。"""
+    """后台线程：尝试历史地址与 mDNS 发现的无线调试端口，并精确校验目标上线。"""
     candidates = [endpoint for endpoint in endpoints if endpoint]
     seen = set(candidates)
     try:
+        # 若没有历史地址，首轮直接先做一次 mDNS 发现（适配 Android 11+ 动态无线端口）。
+        if not candidates:
+            for endpoint in parse_mdns_endpoints(adb.mdns_services()):
+                if endpoint not in seen:
+                    seen.add(endpoint)
+                    candidates.append(endpoint)
+
         for round_index in range(2):
             for endpoint in list(candidates)[:6]:
                 parsed = split_endpoint(endpoint)
@@ -57,15 +66,29 @@ def _bluetooth_connect_worker(
                     devices = adb.devices()
                 except AdbError:
                     devices = []
-                if any(device.online and ":" in device.serial for device in devices):
+                matched = any(
+                    device.online
+                    and (
+                        device.serial == endpoint
+                        or (
+                            ":" in device.serial
+                            and phone_name
+                            and (
+                                bluetooth.name_matches(phone_name, device.model)
+                                or bluetooth.name_matches(phone_name, device.display_name)
+                            )
+                        )
+                    )
+                    for device in devices
+                )
+                if matched:
                     signals.done.emit(True, endpoint, "")
                     return
             if round_index == 0:
-                for line in adb.mdns_services():
-                    for endpoint in parse_mdns_endpoints([line]):
-                        if endpoint not in seen:
-                            seen.add(endpoint)
-                            candidates.append(endpoint)
+                for endpoint in parse_mdns_endpoints(adb.mdns_services()):
+                    if endpoint not in seen:
+                        seen.add(endpoint)
+                        candidates.append(endpoint)
                 if not candidates:
                     break
         signals.done.emit(False, "", "未找到可用的无线调试地址")
@@ -82,6 +105,8 @@ class HubWindow(QWidget):
         self.devices: list[Device] = []
         self.windows: dict[str, PhoneWindow] = {}
         self._cascade = 0
+        self._refreshing = False
+        self._wireless_busy = False
         self._bt_connecting = False
         self._bt_last_attempt = 0.0
         self._bt_thread: threading.Thread | None = None
@@ -173,18 +198,34 @@ class HubWindow(QWidget):
 
     # ------------------------------------------------------------------ 设备列表
     def refresh(self) -> None:
+        if self._refreshing:
+            return
+        self._refreshing = True
+        self.refresh_button.setEnabled(False)
         selected = self._selected_serial()
-        try:
-            devices = self.adb.devices()
-        except AdbError as exc:
+        self.status.setText("正在刷新设备…")
+
+        def task() -> list[Device]:
+            return self.adb.devices()
+
+        def done(devices: list[Device]) -> None:
+            self._refreshing = False
+            self.refresh_button.setEnabled(True)
+            self._apply_devices(devices, selected)
+
+        def fail(exc: Exception) -> None:
+            self._refreshing = False
+            self.refresh_button.setEnabled(True)
             self.devices = []
             self.list.clear()
             item = QListWidgetItem("未找到 adb，可先用「Mock 预览」查看外壳")
             item.setFlags(Qt.NoItemFlags)
             self.list.addItem(item)
             self.status.setText(str(exc))
-            return
 
+        run_in_background(task, on_result=done, on_error=fail, parent=self)
+
+    def _apply_devices(self, devices: list[Device], selected: str) -> None:
         self.devices = [device for device in devices if device.state in ("device", "unauthorized", "offline")]
         self.list.clear()
         if not self.devices:
@@ -281,25 +322,47 @@ class HubWindow(QWidget):
 
     # ------------------------------------------------------------------ 无线
     def _wireless(self) -> None:
+        if self._wireless_busy:
+            return
         dialog = WirelessDialog(self)
         if dialog.exec() != WirelessDialog.Accepted:
             return
         values = dialog.values()
         host = values["host"]
         try:
-            if values["action"] == "pair_connect":
-                if not values["pair_port"]:
-                    show_error(self, "无线连接失败", "请填写手机上「无线调试」显示的配对端口。")
-                    return
-                self.adb.pair(host, int(values["pair_port"]), values["code"])
-            message = self.adb.connect(host, int(values["port"]))
-        except (AdbError, ValueError) as exc:
-            show_error(self, "无线连接失败", str(exc))
+            port = int(values["port"])
+            pair_port = int(values["pair_port"]) if values["action"] == "pair_connect" and values["pair_port"] else None
+        except ValueError:
+            show_error(self, "无线连接失败", "端口号必须为数字。")
             return
-        show_info(self, "无线连接", message or "已发起连接，请稍后刷新设备列表。")
-        self.settings.last_wireless_endpoint = f"{host}:{int(values['port'])}"
-        self.settings.save()
-        QTimer.singleShot(800, self.refresh)
+        if values["action"] == "pair_connect" and pair_port is None:
+            show_error(self, "无线连接失败", "请填写手机上「无线调试」显示的配对端口。")
+            return
+
+        self._wireless_busy = True
+        self.wireless_button.setEnabled(False)
+        self.status.setText(f"正在连接 {host}:{port}…")
+
+        def task() -> str:
+            if values["action"] == "pair_connect" and pair_port is not None:
+                self.adb.pair(host, pair_port, values["code"])
+            return self.adb.connect(host, port)
+
+        def done(message: str) -> None:
+            self._wireless_busy = False
+            self.wireless_button.setEnabled(True)
+            self.settings.last_wireless_endpoint = f"{host}:{port}"
+            self.settings.save()
+            show_info(self, "无线连接", message or "连接成功，正在刷新设备列表。")
+            QTimer.singleShot(500, self.refresh)
+
+        def fail(exc: Exception) -> None:
+            self._wireless_busy = False
+            self.wireless_button.setEnabled(True)
+            self.status.setText("无线连接失败")
+            show_error(self, "无线连接失败", str(exc))
+
+        run_in_background(task, on_result=done, on_error=fail, parent=self)
 
     # ------------------------------------------------------------------ 蓝牙辅助
     def _remember_wireless_endpoints(self) -> None:
@@ -383,23 +446,23 @@ class HubWindow(QWidget):
             self.settings.last_wireless_endpoint,
             phone.name,
         )
-        if not endpoint:
-            self.bluetooth_status.setText("蓝牙在线 · 请先用 Wi-Fi 无线连接一次，应用会记住地址")
-            return
         now = time.monotonic()
         if now - self._bt_last_attempt < 30:
             return
         self._bt_last_attempt = now
-        self._start_bluetooth_connect(endpoint)
+        self._start_bluetooth_connect(endpoint, phone.name)
 
-    def _start_bluetooth_connect(self, endpoint: str) -> None:
+    def _start_bluetooth_connect(self, endpoint: str, phone_name: str = "") -> None:
         self._bt_connecting = True
-        self.bluetooth_status.setText(f"正在通过 {endpoint} 自动重连…")
+        if endpoint:
+            self.bluetooth_status.setText(f"正在通过 {endpoint} 自动重连…")
+        else:
+            self.bluetooth_status.setText("蓝牙在线 · 正在通过局域网 mDNS 自动发现手机…")
         self._bt_signals = _BluetoothSignals()
         self._bt_signals.done.connect(self._on_bluetooth_connect_done, Qt.QueuedConnection)
         self._bt_thread = threading.Thread(
             target=_bluetooth_connect_worker,
-            args=(self.adb, [endpoint], self._bt_signals),
+            args=(self.adb, [endpoint] if endpoint else [], phone_name, self._bt_signals),
             daemon=True,
         )
         self._bt_thread.start()

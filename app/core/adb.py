@@ -107,13 +107,19 @@ class Adb:
 
     # ------------------------------------------------------------------ 连接管理
     def connect(self, host: str, port: int = 5555) -> str:
-        return self._check(["connect", f"{host}:{port}"], timeout=20).strip()
+        output = self._check(["connect", f"{host}:{port}"], timeout=20).strip()
+        if not is_connect_success(output):
+            raise AdbError(output or f"无法连接到 {host}:{port}")
+        return output
 
     def disconnect(self, host: str, port: int = 5555) -> str:
         return self._check(["disconnect", f"{host}:{port}"], timeout=15).strip()
 
     def pair(self, host: str, port: int, code: str) -> str:
-        return self._check(["pair", f"{host}:{port}", code], timeout=30).strip()
+        output = self._check(["pair", f"{host}:{port}", code], timeout=30).strip()
+        if not is_pair_success(output):
+            raise AdbError(output or f"无线配对失败：{host}:{port}")
+        return output
 
     def tcpip(self, serial: str, port: int = 5555) -> str:
         return self._check(["tcpip", str(port)], serial=serial, timeout=20).strip()
@@ -148,14 +154,11 @@ class Adb:
             return 0
 
     def size(self, serial: str) -> tuple[int, int]:
-        """返回设备当前方向下的屏幕像素尺寸。"""
+        """返回设备自然方向（竖屏基准）的屏幕像素尺寸，避免重复触发方向查询。"""
         output = self._check(["shell", "wm", "size"], serial=serial, timeout=10)
         physical = _parse_wm_size(output, "Physical size")
         override = _parse_wm_size(output, "Override size")
-        width, height = override or physical or (1080, 2400)
-        if self.rotation(serial) in (1, 3):
-            return height, width
-        return width, height
+        return override or physical or (1080, 2400)
 
     def rotation(self, serial: str) -> int:
         try:
@@ -175,18 +178,36 @@ class Adb:
         except (AdbError, ValueError):
             return 0
 
-    def set_rotation(self, serial: str, rotation: int) -> None:
-        rotation = rotation % 4
+    def get_auto_rotation(self, serial: str) -> int | None:
+        try:
+            raw = self._check(
+                ["shell", "settings", "get", "system", "accelerometer_rotation"],
+                serial=serial,
+                timeout=8,
+            ).strip()
+            value = int(raw)
+            return 1 if value else 0
+        except (AdbError, ValueError):
+            return None
+
+    def set_auto_rotation(self, serial: str, enabled: int) -> None:
         self._check(
-            ["shell", "settings", "put", "system", "accelerometer_rotation", "0"],
+            ["shell", "settings", "put", "system", "accelerometer_rotation", "1" if enabled else "0"],
             serial=serial,
             timeout=8,
         )
+
+    def set_rotation(self, serial: str, rotation: int) -> None:
+        rotation = rotation % 4
+        self.set_auto_rotation(serial, 0)
         self._check(
             ["shell", "settings", "put", "system", "user_rotation", str(rotation)],
             serial=serial,
             timeout=8,
         )
+
+    def keyevent(self, serial: str, keycode: int | str) -> None:
+        self._check(["shell", "input", "keyevent", str(keycode)], serial=serial, timeout=8)
 
     def density(self, serial: str) -> int:
         output = self._check(["shell", "wm", "density"], serial=serial, timeout=10)
@@ -231,3 +252,33 @@ def _parse_wm_size(output: str, label: str) -> tuple[int, int] | None:
     if not match:
         return None
     return int(match.group(1)), int(match.group(2))
+
+
+def is_connect_success(output: str) -> bool:
+    """adb connect 在连接失败时退出码仍可能为 0，需要按输出文案校验。"""
+    lowered = output.strip().lower()
+    if not lowered:
+        return False
+    fail_tokens = (
+        "failed to",
+        "cannot connect",
+        "unable to connect",
+        "connection refused",
+        "timed out",
+        "empty host",
+        "no route",
+        "bad port",
+    )
+    if any(token in lowered for token in fail_tokens):
+        return False
+    return "connected to" in lowered or "already connected" in lowered
+
+
+def is_pair_success(output: str) -> bool:
+    lowered = output.strip().lower()
+    if not lowered:
+        return False
+    if "successfully paired" in lowered:
+        return True
+    fail_tokens = ("failed", "error", "cannot", "unable", "refused", "timed out")
+    return not any(token in lowered for token in fail_tokens)

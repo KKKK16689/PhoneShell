@@ -13,6 +13,7 @@ SWP_SHOWWINDOW = 0x0040
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
 GWLP_HWNDPARENT = -8
+MONITOR_DEFAULTTONEAREST = 2
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -57,8 +58,21 @@ class _Rect(ctypes.Structure):
     ]
 
 
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", _Rect),
+        ("rcWork", _Rect),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_Rect)]
 user32.GetWindowRect.restype = wintypes.BOOL
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MonitorInfo)]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
 
 
 def available() -> bool:
@@ -99,6 +113,21 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     rect = _Rect()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return None
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def monitor_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """返回指定窗口所在显示器的真实物理像素矩形 (left, top, width, height)。"""
+    if not hwnd:
+        return None
+    monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+    if not monitor:
+        return None
+    info = _MonitorInfo()
+    info.cbSize = ctypes.sizeof(_MonitorInfo)
+    if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    rect = info.rcMonitor
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
 

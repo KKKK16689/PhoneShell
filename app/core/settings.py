@@ -17,7 +17,7 @@ class Settings:
     color: str = "dark"
     always_on_top: bool = False
     audio: bool = True
-    max_size: int = 1280
+    max_size: int = 1920
     max_fps: int = 60
     bit_rate: str = "12M"
     auto_open_last: bool = True

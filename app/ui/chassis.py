@@ -1,11 +1,12 @@
-"""iQOO Neo 10 Pro+ 手机外壳绘制与几何计算。"""
+"""iQOO Neo 10 Pro+ 手机外壳绘制、几何计算与可交互物理/导航热区。"""
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -15,6 +16,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QPolygonF,
     QRadialGradient,
 )
 from PySide6.QtWidgets import QWidget
@@ -22,6 +24,15 @@ from PySide6.QtWidgets import QWidget
 from app.config import assets_dir
 
 SHADOW_MARGIN = 24
+
+KEY_TOOLTIPS: dict[str, str] = {
+    "volume_up": "音量 +",
+    "volume_down": "音量 -",
+    "power": "电源键",
+    "back": "返回",
+    "home": "主页",
+    "recents": "多任务",
+}
 
 
 @dataclass
@@ -36,6 +47,8 @@ class ChassisGeometry:
     bezel_side: int
     bezel_bottom: int
     margin: int
+    side_buttons: dict[str, QRectF] = field(default_factory=dict)
+    nav_buttons: dict[str, QRectF] = field(default_factory=dict)
 
     @property
     def window_size(self) -> tuple[int, int]:
@@ -46,6 +59,55 @@ def load_skin(skin_id: str = "iqoo_neo10_pro_plus") -> dict:
     path = assets_dir() / "skins" / f"{skin_id}.json"
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def _compute_side_buttons(skin: dict, outer: QRect, rotation: int) -> dict[str, QRectF]:
+    buttons = skin.get("buttons", {})
+    volume = buttons.get("volume", {})
+    power = buttons.get("power", {})
+    vol_top = float(volume.get("top", 0.215))
+    vol_len = float(volume.get("length", 0.105))
+    pwr_top = float(power.get("top", 0.355))
+    pwr_len = float(power.get("length", 0.072))
+
+    specs = [
+        ("volume_up", vol_top, vol_len / 2 - 0.002),
+        ("volume_down", vol_top + vol_len / 2 + 0.003, vol_len / 2 - 0.002),
+        ("power", pwr_top, pwr_len),
+    ]
+    thickness = 5.0
+    result: dict[str, QRectF] = {}
+
+    if rotation % 2 == 0:
+        mirror = rotation % 4 == 2
+        x = (outer.left() - thickness + 1) if mirror else (outer.right() - 1)
+        for key, ratio, length_ratio in specs:
+            h = max(10.0, outer.height() * length_ratio)
+            if mirror:
+                y = outer.bottom() - outer.height() * ratio - h
+            else:
+                y = outer.top() + outer.height() * ratio
+            result[key] = QRectF(x, y, thickness, h)
+    else:
+        # 横屏时将侧键沿底部边框排布，避免被顶部标题栏遮挡，同时保持可点击。
+        y = outer.bottom() - 1
+        for key, ratio, length_ratio in specs:
+            w = max(12.0, outer.width() * length_ratio)
+            x = outer.left() + outer.width() * ratio
+            result[key] = QRectF(x, y, w, thickness)
+    return result
+
+
+def _compute_nav_buttons(screen: QRect, outer: QRect) -> dict[str, QRectF]:
+    """底部下巴边框上的 返回 / 主页 / 多任务 轻触热区（不侵入屏幕穿透洞口）。"""
+    lip_top = float(screen.bottom() + 1)
+    lip_height = max(12.0, float(outer.bottom() - screen.bottom() + 2))
+    btn_width = max(32.0, min(64.0, screen.width() * 0.16))
+    result: dict[str, QRectF] = {}
+    for key, ratio in (("back", 0.28), ("home", 0.50), ("recents", 0.72)):
+        cx = screen.left() + screen.width() * ratio
+        result[key] = QRectF(cx - btn_width / 2.0, lip_top, btn_width, lip_height)
+    return result
 
 
 def build_geometry(
@@ -98,6 +160,9 @@ def build_geometry(
             punch_y = screen.top() + punch_r + punch_offset
         punch_center = QPoint(screen.center().x(), int(round(punch_y)))
 
+    side_buttons = _compute_side_buttons(skin, outer, rotation)
+    nav_buttons = _compute_nav_buttons(screen, outer)
+
     return ChassisGeometry(
         screen=screen,
         outer=outer,
@@ -109,28 +174,43 @@ def build_geometry(
         bezel_side=bezel_side,
         bezel_bottom=bezel_bottom,
         margin=margin,
+        side_buttons=side_buttons,
+        nav_buttons=nav_buttons,
     )
 
 
 class ChassisWidget(QWidget):
-    """只绘制手机外壳；屏幕洞口让下方 scrcpy 窗口的画面透出来。"""
+    """只绘制手机外壳与可交互实体键；屏幕洞口让下方 scrcpy 窗口的画面透出来。"""
 
-    def __init__(self, skin: dict, color_key: str = "dark", mock: bool = False, parent=None) -> None:
+    hardwareKeyPressed = Signal(str)
+
+    def __init__(
+        self,
+        skin: dict,
+        color_key: str = "dark",
+        mock: bool = False,
+        alpha_cutout: bool | None = None,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.skin = skin
         self.color_key = color_key if color_key in skin["colors"] else "dark"
         self.mock = mock
+        self._alpha_cutout = (os.name == "nt") if alpha_cutout is None else alpha_cutout
         self.rotation = 0
         self.scale = 0.36
         self.static_pixmap: QPixmap | None = None
         self._mock_cache: QPixmap | None = None
-        self._mock_cache_key: tuple[int, int] | None = None
+        self._mock_cache_key: tuple[int, int, int] | None = None
         self._cache: QPixmap | None = None
         self._cache_dpr = 0.0
+        self._hovered_key: str | None = None
+        self._pressed_key: str | None = None
 
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAutoFillBackground(False)
+        self.setMouseTracking(True)
         self.geometry_data = build_geometry(self.skin, self.scale, self.rotation)
         self._apply_size()
 
@@ -150,6 +230,12 @@ class ChassisWidget(QWidget):
 
     def set_mock(self, mock: bool) -> None:
         self.mock = mock
+        self._invalidate()
+
+    def set_alpha_cutout(self, enabled: bool) -> None:
+        if self._alpha_cutout == enabled:
+            return
+        self._alpha_cutout = enabled
         self._invalidate()
 
     def set_static_pixmap(self, pixmap: QPixmap | None) -> None:
@@ -174,7 +260,7 @@ class ChassisWidget(QWidget):
         self._cache = None
         super().resizeEvent(event)
 
-    # ------------------------------------------------------------------ 坐标
+    # ------------------------------------------------------------------ 坐标与按键命中
     def screen_rect(self) -> QRect:
         return self.geometry_data.screen
 
@@ -187,6 +273,63 @@ class ChassisWidget(QWidget):
     def punch_radius(self) -> float:
         return self.geometry_data.punch_radius
 
+    def hit_test_key(self, pos: QPointF) -> str | None:
+        """检测鼠标是否位于侧边物理键或底部导航热区内。"""
+        geo = self.geometry_data
+        for key, rect in geo.side_buttons.items():
+            # 稍微外扩点击区，让窄侧键更容易点中。
+            expanded = rect.adjusted(-4.0, -3.0, 5.0, 3.0)
+            if expanded.contains(pos):
+                return key
+        for key, rect in geo.nav_buttons.items():
+            if rect.contains(pos):
+                return key
+        return None
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        key = self.hit_test_key(event.position())
+        if key != self._hovered_key:
+            self._hovered_key = key
+            if key is not None:
+                self.setCursor(Qt.PointingHandCursor)
+                self.setToolTip(KEY_TOOLTIPS.get(key, ""))
+            else:
+                self.unsetCursor()
+                self.setToolTip("")
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            key = self.hit_test_key(event.position())
+            if key is not None:
+                self._pressed_key = key
+                self.update()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._pressed_key is not None:
+            pressed = self._pressed_key
+            self._pressed_key = None
+            released = self.hit_test_key(event.position())
+            self.update()
+            if released == pressed:
+                self.hardwareKeyPressed.emit(pressed)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._hovered_key is not None or self._pressed_key is not None:
+            self._hovered_key = None
+            self._pressed_key = None
+            self.unsetCursor()
+            self.setToolTip("")
+            self.update()
+        super().leaveEvent(event)
+
     # ------------------------------------------------------------------ 绘制
     def paintEvent(self, event) -> None:  # noqa: N802
         dpr = self.devicePixelRatioF() or 1.0
@@ -195,6 +338,10 @@ class ChassisWidget(QWidget):
             self._cache_dpr = dpr
         painter = QPainter(self)
         painter.drawPixmap(0, 0, self._cache)
+        if self._hovered_key or self._pressed_key:
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            self._paint_key_feedback(painter, self.geometry_data)
+        painter.end()
 
     def _render_cache(self, dpr: float) -> QPixmap:
         """外壳是静态的，缓存成一张图；拖动/重绘时只贴图，避免每帧重画渐变和阴影。"""
@@ -215,9 +362,23 @@ class ChassisWidget(QWidget):
         colors = self.skin["colors"][self.color_key]
         self._paint_shadow(painter, geo)
         self._paint_body(painter, geo, colors)
-        self._paint_screen_content(painter, geo)
+        if self.static_pixmap is not None or self.mock:
+            self._paint_screen_content(painter, geo)
+        elif self._alpha_cutout:
+            self._clear_screen_hole(painter, geo)
         self._paint_punch_hole(painter, geo)
         self._paint_buttons(painter, geo, colors)
+        self._paint_nav_hotspots(painter, geo)
+
+    def _clear_screen_hole(self, painter: QPainter, geo: ChassisGeometry) -> None:
+        """抗锯齿清空圆角屏幕区域为 alpha=0，实现 Win32 分层窗口原生平滑穿透。"""
+        screen_path = self._rounded(geo.screen, geo.corner_radius)
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode_Clear)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(Qt.transparent)
+        painter.drawPath(screen_path)
+        painter.restore()
 
     def _paint_screen_content(self, painter: QPainter, geo: ChassisGeometry) -> None:
         screen_path = self._rounded(geo.screen, geo.corner_radius)
@@ -237,14 +398,14 @@ class ChassisWidget(QWidget):
         return path
 
     def _paint_shadow(self, painter: QPainter, geo: ChassisGeometry) -> None:
-        """多层半透明圆角矩形叠出柔和投影，只在缓存重建时执行一次。"""
+        """多层半透明圆角矩形叠出柔和投影，收紧扩散范围以减少外围误触。"""
         painter.save()
         painter.setPen(Qt.NoPen)
-        layers = 24
+        layers = 16
         for index in range(layers, 0, -1):
-            spread = index * 0.70
-            alpha = max(1, int(1 + (layers - index) * 1.05))
-            rect = QRectF(geo.outer).adjusted(-spread, -spread + 4, spread, spread + 6)
+            spread = index * 0.62
+            alpha = max(1, int(1 + (layers - index) * 1.45))
+            rect = QRectF(geo.outer).adjusted(-spread, -spread + 3, spread, spread + 5)
             radius = geo.corner_radius + geo.frame + spread
             painter.setBrush(QColor(0, 2, 6, alpha))
             painter.drawRoundedRect(rect, radius, radius)
@@ -289,10 +450,12 @@ class ChassisWidget(QWidget):
         painter.setBrush(Qt.NoBrush)
         painter.drawPath(self._rounded(inner_rect.adjusted(2, 2, -2, -2), max(2.0, geo.corner_radius - 2)))
 
-        # 屏幕边缘的玻璃亮线（洞口内被遮罩裁掉，只留下外沿）。
-        screen_path = self._rounded(geo.screen, geo.corner_radius)
+        # 屏幕边缘的玻璃亮线：外扩 0.6px，避免被透明洞口清除且不渗入点击穿透区。
+        rim_rect = QRectF(geo.screen).adjusted(-0.6, -0.6, 0.6, 0.6)
+        rim_screen_path = QPainterPath()
+        rim_screen_path.addRoundedRect(rim_rect, geo.corner_radius + 0.6, geo.corner_radius + 0.6)
         painter.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
-        painter.drawPath(screen_path)
+        painter.drawPath(rim_screen_path)
 
         # 中框外缘的明暗倒角。
         rim = QLinearGradient(QPointF(geo.outer.topLeft()), QPointF(geo.outer.bottomRight()))
@@ -354,42 +517,82 @@ class ChassisWidget(QWidget):
     def _paint_buttons(self, painter: QPainter, geo: ChassisGeometry, colors: dict) -> None:
         frame_top = QColor(colors["frame"][0])
         frame_bottom = QColor(colors["frame"][1])
-        buttons = self.skin.get("buttons", {})
         gradient = QLinearGradient(
             QPointF(geo.outer.right(), geo.outer.top()),
             QPointF(geo.outer.right(), geo.outer.bottom()),
         )
-        gradient.setColorAt(0.0, frame_top.lighter(112))
+        gradient.setColorAt(0.0, frame_top.lighter(115))
         gradient.setColorAt(0.5, frame_bottom)
         gradient.setColorAt(1.0, frame_top.darker(118))
-        painter.save()
 
-        def draw_button(top_ratio: float, length_ratio: float, width: int) -> None:
-            y = int(geo.outer.top() + geo.outer.height() * top_ratio)
-            h = max(8, int(geo.outer.height() * length_ratio))
-            x = geo.outer.right() - 1
-            rect = QRectF(x, y, width, h)
+        painter.save()
+        for rect in geo.side_buttons.values():
+            radius = min(rect.width(), rect.height()) / 2.0
             painter.setPen(Qt.NoPen)
             painter.setBrush(gradient)
-            painter.drawRoundedRect(rect, width / 2, width / 2)
-            painter.setPen(QPen(QColor(255, 255, 255, 46), 0.8))
+            painter.drawRoundedRect(rect, radius, radius)
+            painter.setPen(QPen(QColor(255, 255, 255, 52), 0.8))
             painter.setBrush(Qt.NoBrush)
-            painter.drawRoundedRect(rect, width / 2, width / 2)
-
-        volume = buttons.get("volume", {})
-        draw_button(
-            float(volume.get("top", 0.215)),
-            float(volume.get("length", 0.105)) / 2 - 0.002,
-            4,
-        )
-        draw_button(
-            float(volume.get("top", 0.215)) + float(volume.get("length", 0.105)) / 2 + 0.003,
-            float(volume.get("length", 0.105)) / 2 - 0.002,
-            4,
-        )
-        power = buttons.get("power", {})
-        draw_button(float(power.get("top", 0.355)), float(power.get("length", 0.072)), 4)
+            painter.drawRoundedRect(rect, radius, radius)
         painter.restore()
+
+    def _paint_nav_hotspots(self, painter: QPainter, geo: ChassisGeometry) -> None:
+        """在下巴边框绘制低干扰的虚拟导航提示图标（悬停时高亮）。"""
+        painter.save()
+        for key, rect in geo.nav_buttons.items():
+            self._draw_nav_glyph(painter, rect, key, QColor(236, 237, 239, 78))
+        painter.restore()
+
+    def _paint_key_feedback(self, painter: QPainter, geo: ChassisGeometry) -> None:
+        active = self._pressed_key or self._hovered_key
+        if not active:
+            return
+        pressed = self._pressed_key == active
+        painter.save()
+        if active in geo.side_buttons:
+            rect = QRectF(geo.side_buttons[active])
+            if pressed:
+                rect = rect.adjusted(-0.8 if self.rotation % 2 == 0 else 0, 0, -0.8 if self.rotation % 2 == 0 else 0, 0)
+            radius = min(rect.width(), rect.height()) / 2.0
+            glow = QColor(50, 213, 131, 210 if pressed else 145)
+            painter.setPen(QPen(QColor(255, 255, 255, 190), 1.0))
+            painter.setBrush(glow)
+            painter.drawRoundedRect(rect, radius, radius)
+        elif active in geo.nav_buttons:
+            rect = geo.nav_buttons[active]
+            pill = QRectF(rect.center().x() - 14, rect.center().y() - 5.5, 28, 11)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(50, 213, 131, 72 if pressed else 40))
+            painter.drawRoundedRect(pill, 5.5, 5.5)
+            glyph_color = QColor("#32D583") if pressed else QColor(255, 255, 255, 230)
+            self._draw_nav_glyph(painter, rect, active, glyph_color)
+        painter.restore()
+
+    @staticmethod
+    def _draw_nav_glyph(painter: QPainter, rect: QRectF, kind: str, color: QColor) -> None:
+        cx, cy = rect.center().x(), rect.center().y()
+        size = min(3.4, max(2.4, rect.height() * 0.23))
+        pen = QPen(color)
+        pen.setWidthF(1.25)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        if kind == "back":
+            poly = QPolygonF([
+                QPointF(cx + size * 0.65, cy - size),
+                QPointF(cx - size * 0.85, cy),
+                QPointF(cx + size * 0.65, cy + size),
+            ])
+            painter.drawPolyline(poly)
+        elif kind == "home":
+            painter.drawEllipse(QPointF(cx, cy), size * 0.95, size * 0.95)
+        elif kind == "recents":
+            painter.drawRoundedRect(
+                QRectF(cx - size * 0.9, cy - size * 0.9, size * 1.8, size * 1.8),
+                1.2,
+                1.2,
+            )
 
     # ------------------------------------------------------------------ Mock 画面
     def _paint_mock_screen(self, painter: QPainter, geo: ChassisGeometry) -> None:
