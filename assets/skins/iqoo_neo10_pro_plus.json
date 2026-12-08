@@ -1,0 +1,42 @@
+{
+  "id": "iqoo_neo10_pro_plus",
+  "name": "iQOO Neo 10 Pro+",
+  "screen": {
+    "width": 1440,
+    "height": 3168,
+    "aspect": "9:19.8"
+  },
+  "ratios": {
+    "corner_radius": 0.046,
+    "bezel_top": 0.021,
+    "bezel_side": 0.020,
+    "bezel_bottom": 0.0265,
+    "frame": 0.0115,
+    "punch_diameter": 0.042,
+    "punch_top_offset": 0.012
+  },
+  "buttons": {
+    "volume": { "top": 0.215, "length": 0.105, "gap": 0.006 },
+    "power": { "top": 0.355, "length": 0.072 }
+  },
+  "colors": {
+    "dark": {
+      "name": "疾影黑",
+      "body": ["#3A3C42", "#131417"],
+      "frame": ["#5E626B", "#232529"],
+      "accent": "#8E949F"
+    },
+    "white": {
+      "name": "驰光白",
+      "body": ["#FBFAF7", "#D6D3CC"],
+      "frame": ["#F6F4EE", "#A7A49D"],
+      "accent": "#FFFFFF"
+    },
+    "pixel": {
+      "name": "超级像素",
+      "body": ["#2E6BFF", "#7A3BFF"],
+      "frame": ["#8FB9FF", "#3944A8"],
+      "accent": "#9BE7FF"
+    }
+  }
+}
