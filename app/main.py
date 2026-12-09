@@ -8,10 +8,10 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 
-from app.config import APP_NAME, config_dir
+from app.config import APP_NAME, IS_WINDOWS, app_icon_path, config_dir
 from app.core.adb import Adb
 from app.core.settings import Settings
 from app.mock.fake_device import mock_device
@@ -61,15 +61,30 @@ def main(argv: list[str] | None = None) -> int:
         raise
 
 
+def _set_windows_app_id() -> None:
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KKKK16689.PhoneShell")
+    except Exception:
+        pass
+
+
 def _run(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
 
+    _set_windows_app_id()
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
+    icon_path = app_icon_path()
+    if icon_path is not None:
+        app.setWindowIcon(QIcon(str(icon_path)))
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLESHEET)
     sys.excepthook = _excepthook

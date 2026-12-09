@@ -27,6 +27,16 @@ def assets_dir() -> Path:
     return base_dir() / "assets"
 
 
+def app_icon_path() -> Path | None:
+    icons = assets_dir() / "icons"
+    names = ("phoneshell.ico", "phoneshell.png") if IS_WINDOWS else ("phoneshell.png", "phoneshell.ico")
+    for name in names:
+        candidate = icons / name
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def vendor_dir() -> Path:
     return base_dir() / "vendor" / ("win" if IS_WINDOWS else "linux")
 
